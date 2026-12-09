@@ -1,0 +1,242 @@
+# label: MP3 Decoder Demonstration
+
+import sys
+
+from java.io import File, FileInputStream
+from java.io import BufferedInputStream, FileOutputStream
+from java.nio import ByteBuffer, ByteOrder
+from org.das2.qds import QDataSet, DataSetUtil
+from org.das2.datum import Units
+from java.io import RandomAccessFile
+
+setScriptTitle('MP3 Decoder Demonstration')
+setScriptDescription('Decode MP3 audio into unclipped double-precision PCM.')
+
+uri = getParam('resourceURI', 'https://cottagesystems.com/~jbf/data/audio/mp3/chickadee-real.mp3', 'MP3 file or URL')
+channel = getParam('channel', 0, 'Audio channel to plot')
+
+jarurl = ('https://repo.maven.apache.org/maven2/'
+          'javazoom/jlayer/1.0.1/jlayer-1.0.1.jar')
+
+addToSearchPath(sys.path, jarurl,
+    monitor.getSubtaskMonitor('Load JLayer'))
+
+from javazoom.jl.decoder import Bitstream, Decoder, Obuffer, Header
+
+
+class DoubleSampleBuffer(Obuffer):
+
+    def __init__(self, channels, output):
+        self.nchannels = channels
+        self.output = output
+        self.counts = [0] * channels
+        self.sampleCount = 0
+
+        # Enough space for one decoded MPEG audio frame.
+        self.buf = ByteBuffer.allocate(1152 * channels * 8)
+        self.buf.order(ByteOrder.LITTLE_ENDIAN)
+
+    def appendSamples(self, channel, samples):
+        # Intercept samples before conversion to shorts.
+        for i in xrange(32):
+            index = self.counts[channel] * self.nchannels + channel
+
+            value = float(samples[i]) / 32768.0
+
+            self.buf.putDouble(index * 8, value)
+            self.counts[channel] += 1
+
+    def append(self, channel, value):
+        # Fail rather than silently accept quantized samples.
+        raise Exception('Unexpected 16-bit PCM sample')
+        
+    def flushFrame(self):
+        n = self.counts[0]
+
+        for c in xrange(self.nchannels):
+            if self.counts[c] != n:
+                raise Exception('Unequal channel lengths')
+
+        self.buf.position(0)
+        self.buf.limit(n * self.nchannels * 8)
+
+        while self.buf.hasRemaining():
+            self.output.write(self.buf)
+
+        self.sampleCount += n
+        self.clear_buffer()
+        
+    def write_buffer(self,val):
+        pass
+
+    def clear_buffer(self):
+        self.buf.clear()
+        self.counts = [0] * self.nchannels
+
+    def close(self):
+        pass
+
+    def set_stop_flag(self):
+        pass
+
+
+def validateMP3(f):
+    raf = RandomAccessFile(f, 'r')
+    try:
+        if raf.length() < 12:
+            raise Exception('Audio file is too short')
+
+        magic = raf.readInt()
+        raf.seek(8)
+        format = raf.readInt()
+
+        if magic == 0x52494646 and format == 0x57415645:
+            raise Exception(
+                'This is a WAV file, not an MP3 file')
+
+        if magic == 0x664C6143:
+            raise Exception(
+                'This is a FLAC file, not an MP3 file')
+
+        if magic == 0x4F676753:
+            raise Exception(
+                'This is an Ogg file, not an MP3 file')
+    finally:
+        raf.close()
+        
+def decodeMP3(uri):
+
+    mp3 = getFile(uri,
+        monitor.getSubtaskMonitor('Download MP3'))
+    
+    validateMP3(mp3)
+
+    pcm = File.createTempFile('autoplot-mp3-', '.bin')
+    pcm.deleteOnExit()
+
+    source = FileInputStream(mp3)
+    stream = Bitstream(BufferedInputStream(source))
+
+    output = FileOutputStream(pcm)
+    decoder = Decoder()
+
+    header = stream.readFrame()
+    while header is not None and header.layer() != 3:
+        print 'Skipping non-MP3 frame: layer', header.layer()
+        stream.closeFrame()
+        header = stream.readFrame()   
+
+    if header is None:
+        stream.close()
+        output.close()
+        raise Exception('No MP3 frames found')
+
+    channels = 2
+    if header.mode() == Header.SINGLE_CHANNEL:
+        channels = 1
+
+    sampleRate = header.frequency()
+
+    buffer = DoubleSampleBuffer(
+        channels, output.getChannel())
+
+    decoder.setOutputBuffer(buffer)
+
+    frameCount = 0
+
+    monitor.setProgressMessage('Decoding MP3')
+
+    try:
+        while header is not None:
+
+            if monitor.isCancelled():
+                raise Exception('Decoding cancelled')
+
+            if header.frequency() != sampleRate:
+                raise Exception('Sample rate changed')
+
+            nc = 2
+            if header.mode() == Header.SINGLE_CHANNEL:
+                nc = 1
+
+            if nc != channels:
+                raise Exception('Channel count changed')
+            print 'Frame:      ', frameCount
+            print 'Layer:      ', header.layer()
+            print 'Frequency:  ', header.frequency()
+            print 'Bitrate:    ', header.bitrate()
+            print 'Mode:       ', header.mode()
+
+            buffer.clear_buffer()
+            decoder.decodeFrame(header, stream)
+            buffer.flushFrame()            
+            
+            print 'Frame: %d, samples: %d, bytes: %d' % (
+                frameCount,
+                buffer.sampleCount,
+                output.getChannel().position())
+            
+            stream.closeFrame()
+
+            frameCount += 1
+
+            if frameCount % 100 == 0:
+                monitor.setProgressMessage(
+                    'Decoded %.1f seconds' %
+                    (buffer.sampleCount / float(sampleRate)))
+
+            header = stream.readFrame()
+            
+            while header is not None and header.layer() != 3:
+                print 'Skipping non-MP3 frame: layer', header.layer()
+                stream.closeFrame()
+                header = stream.readFrame()
+    except:
+        stream.close()
+        output.close()
+        pcm.delete()
+        raise
+
+    stream.close()
+    output.close()
+
+    print 'Sample rate: ', sampleRate
+    print 'Channels:    ', channels
+    print 'Samples:     ', buffer.sampleCount
+    print 'Duration:    ', buffer.sampleCount / float(sampleRate)
+    print 'PCM bytes:   ', pcm.length()
+    print 'PCM file:    ', pcm
+
+    return pcm, sampleRate, channels
+
+
+pcm, sampleRate, channels = decodeMP3(uri)
+
+if channel < 0 or channel >= channels:
+    raise Exception('Invalid audio channel')
+
+# Use Autoplot's existing memory-mapped binary reader.
+
+binuri = ('vap+bin:' + pcm.toURI().toString()
+          + '?type=double'
+          + '&byteOrder=little'
+          + '&fieldCount=%d' % channels
+          + '&column=%d' % channel)
+
+ds = getDataSet(binuri)
+
+tt = DataSetUtil.tagGenDataSet(
+    ds.length(), 0.0, 1.0 / sampleRate)
+
+tt.putProperty(QDataSet.UNITS, Units.seconds)
+tt.putProperty(QDataSet.LABEL, 'Elapsed time')
+
+ds.putProperty(QDataSet.DEPEND_0, tt)
+ds.putProperty(QDataSet.LABEL, 'Audio amplitude')
+ds.putProperty(QDataSet.TITLE, 'Decoded MP3')
+
+result= ds
+#plot(ds)
+
+#print 'Minimum amplitude: ', min(ds)
+#print 'Maximum amplitude: ', max(ds)
