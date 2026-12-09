@@ -1,5 +1,3 @@
-# label: MP3 Decoder Demonstration
-
 import sys
 
 from java.io import File, FileInputStream
@@ -24,7 +22,7 @@ addToSearchPath(sys.path, jarurl,
 from javazoom.jl.decoder import Bitstream, Decoder, Obuffer, Header
 
 
-class DoubleSampleBuffer(Obuffer):
+class FloatSampleBuffer(Obuffer):
 
     def __init__(self, channels, output):
         self.nchannels = channels
@@ -33,7 +31,7 @@ class DoubleSampleBuffer(Obuffer):
         self.sampleCount = 0
 
         # Enough space for one decoded MPEG audio frame.
-        self.buf = ByteBuffer.allocate(1152 * channels * 8)
+        self.buf = ByteBuffer.allocate(1152 * channels * 4)
         self.buf.order(ByteOrder.LITTLE_ENDIAN)
 
     def appendSamples(self, channel, samples):
@@ -43,7 +41,7 @@ class DoubleSampleBuffer(Obuffer):
 
             value = float(samples[i]) / 32768.0
 
-            self.buf.putDouble(index * 8, value)
+            self.buf.putFloat(index * 4, value)
             self.counts[channel] += 1
 
     def append(self, channel, value):
@@ -58,7 +56,7 @@ class DoubleSampleBuffer(Obuffer):
                 raise Exception('Unequal channel lengths')
 
         self.buf.position(0)
-        self.buf.limit(n * self.nchannels * 8)
+        self.buf.limit(n * self.nchannels * 4)
 
         while self.buf.hasRemaining():
             self.output.write(self.buf)
@@ -137,7 +135,7 @@ def decodeMP3(uri):
 
     sampleRate = header.frequency()
 
-    buffer = DoubleSampleBuffer(
+    buffer = FloatSampleBuffer(
         channels, output.getChannel())
 
     decoder.setOutputBuffer(buffer)
@@ -161,20 +159,10 @@ def decodeMP3(uri):
 
             if nc != channels:
                 raise Exception('Channel count changed')
-            print 'Frame:      ', frameCount
-            print 'Layer:      ', header.layer()
-            print 'Frequency:  ', header.frequency()
-            print 'Bitrate:    ', header.bitrate()
-            print 'Mode:       ', header.mode()
 
             buffer.clear_buffer()
             decoder.decodeFrame(header, stream)
             buffer.flushFrame()            
-            
-            print 'Frame: %d, samples: %d, bytes: %d' % (
-                frameCount,
-                buffer.sampleCount,
-                output.getChannel().position())
             
             stream.closeFrame()
 
@@ -218,7 +206,7 @@ if channel < 0 or channel >= channels:
 # Use Autoplot's existing memory-mapped binary reader.
 
 binuri = ('vap+bin:' + pcm.toURI().toString()
-          + '?type=double'
+          + '?type=float'
           + '&byteOrder=little'
           + '&fieldCount=%d' % channels
           + '&column=%d' % channel)
